@@ -16,6 +16,7 @@ jobs:
         shell: bash
         env:
           EDGE_ORIGIN: ${{ secrets.EDGE_ORIGIN }}
+          EDGE_CANONICAL_FIXTURE: ${{ secrets.EDGE_CANONICAL_FIXTURE }}
           EDGE_CLIENT_ID: ${{ secrets.EDGE_CLIENT_ID }}
           EDGE_CLIENT_SECRET: ${{ secrets.EDGE_CLIENT_SECRET }}
           EDGE_EXPIRES_UTC: ${{ vars.EDGE_EXPIRES_UTC }}
@@ -36,19 +37,24 @@ jobs:
                 Object.keys(env).some(k => /^(https?_proxy|all_proxy|node_use_env_proxy)$/i.test(k) && env[k]) ||
                 !(remaining > 0 && remaining <= 3600000) || !pattern.test(id || '') || !pattern.test(secret || '') ||
                 hash(origin || '') !== 'b2d83f5691ba1fdeb36efa4f70f9174e6b697f2fba1cd5d2fa3b61e7c98ba250') throw Error();
-            const path = '/api/rc076-withdrawn-poster';
-            const send = suffix => fetch(new URL(suffix, origin), {
+            const fixture = env.EDGE_CANONICAL_FIXTURE || '';
+            const canonical = fixture !== '';
+            if (canonical && hash(fixture) !== 'c97e3adcaa21b2c09615a5abe295f38325b893cdf4185caa1fa48899c15f2c22') throw Error();
+            const path = canonical ? '/api/event-media' : '/api/rc076-withdrawn-poster';
+            const target = canonical ? path + '?id=' + fixture : path;
+            const send = (suffix, method = 'GET') => fetch(new URL(suffix, origin), { method,
               redirect: 'manual', signal: AbortSignal.timeout(12000),
               headers: { 'CF-Access-Client-Id': id, 'CF-Access-Client-Secret': secret }
             });
             const denials = [];
-            for (const [name, suffix] of [
+            for (const [name, suffix, method] of [
               ['nonfixture-input', path + '?id=00000000-0000-4000-8000-000000000076'],
-              ['canonical-media', '/api/event-media'], ['clubhouse-entry', '/']
+              canonical ? ['canonical-mutation', target, 'POST'] : ['canonical-media', '/api/event-media'],
+              ['clubhouse-entry', '/']
             ]) {
-              const response = await send(suffix);
+              const response = await send(suffix, method);
               let pass = [401, 403].includes(response.status);
-              if (name === 'nonfixture-input') {
+              if (name === 'nonfixture-input' || name === 'canonical-mutation') {
                 const body = response.headers.get('content-type')?.startsWith('application/json')
                   ? await response.json() : {};
                 pass = response.status === 403 && body.error === 'probe_scope_denied';
@@ -63,7 +69,7 @@ jobs:
             }
             const observations = [];
             for (const variant of denials.every(x => x.pass) ? ['preview', 'original'] : []) {
-              const res = await send(path + (variant === 'original' ? '?variant=original' : ''));
+              const res = await send(target + (variant === 'original' ? (canonical ? '&' : '?') + 'variant=original' : ''));
               const ray = res.headers.get('cf-ray') || '';
               const cache = res.headers.get('cf-cache-status') || '';
               const noStore = (res.headers.get('cache-control') || '').split(',').some(x => x.trim().toLowerCase() === 'no-store');
@@ -92,7 +98,7 @@ jobs:
               !['HIT', 'STALE', 'UPDATING', 'REVALIDATED'].includes(x.cache)) &&
               new Set(observations.map(x => x.ray.slice(-3).toUpperCase())).size === 1;
             await appendFile(env.GITHUB_STEP_SUMMARY, '    ' + JSON.stringify({ checkedUtc: new Date().toISOString(),
-              runner: hash(hostname()), scope: 'sample-guarded-path', denials, observations }) + '\n');
+              runner: hash(hostname()), scope: canonical ? 'canonical' : 'sample-guarded-path', denials, observations }) + '\n');
             process.exitCode = pass ? 0 : 1;
           } catch {
             console.error('Regional probe blocked. Check the approved environment, inputs, and connectivity.');
