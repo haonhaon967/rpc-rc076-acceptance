@@ -1,0 +1,82 @@
+name: Regional withdrawal probe
+on:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: regional-withdrawal-probe
+  cancel-in-progress: false
+jobs:
+  probe:
+    if: github.repository == 'haonhaon967/rpc-rc076-acceptance' && github.ref == 'refs/heads/edge-acceptance'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    environment: rpc-staging
+    steps:
+      - name: Query the pinned synthetic fixture
+        shell: bash
+        env:
+          EDGE_ORIGIN: ${{ secrets.EDGE_ORIGIN }}
+          EDGE_FIXTURE: ${{ secrets.EDGE_FIXTURE }}
+          EDGE_CLIENT_ID: ${{ secrets.EDGE_CLIENT_ID }}
+          EDGE_CLIENT_SECRET: ${{ secrets.EDGE_CLIENT_SECRET }}
+          EDGE_EXPIRES_UTC: ${{ vars.EDGE_EXPIRES_UTC }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFile } from 'node:fs/promises';
+          import { createHash } from 'node:crypto';
+          import { hostname } from 'node:os';
+          const hash = value => createHash('sha256').update(value).digest('hex');
+          const env = process.env;
+          try {
+            const { EDGE_ORIGIN: origin, EDGE_FIXTURE: fixture, EDGE_CLIENT_ID: id,
+              EDGE_CLIENT_SECRET: secret, EDGE_EXPIRES_UTC: expires } = env;
+            const remaining = Date.parse(expires || '') - Date.now();
+            const pattern = /^[A-Za-z0-9._~-]{1,512}$/;
+            if (env.GITHUB_EVENT_NAME !== 'workflow_dispatch' || env.RUNNER_OS !== 'Linux' ||
+                env.NODE_TLS_REJECT_UNAUTHORIZED || env.NODE_EXTRA_CA_CERTS ||
+                Object.keys(env).some(k => /^(https?_proxy|all_proxy|node_use_env_proxy)$/i.test(k) && env[k]) ||
+                !(remaining > 0 && remaining <= 3600000) || !pattern.test(id || '') || !pattern.test(secret || '') ||
+                hash(origin || '') !== 'b2d83f5691ba1fdeb36efa4f70f9174e6b697f2fba1cd5d2fa3b61e7c98ba250' ||
+                hash(fixture || '') !== 'c97e3adcaa21b2c09615a5abe295f38325b893cdf4185caa1fa48899c15f2c22') throw Error();
+            const observations = [];
+            for (const variant of ['preview', 'original']) {
+              const url = new URL('/api/event-media', origin);
+              url.searchParams.set('id', fixture);
+              if (variant === 'original') url.searchParams.set('variant', 'original');
+              const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(12000),
+                headers: { 'CF-Access-Client-Id': id, 'CF-Access-Client-Secret': secret } });
+              const ray = res.headers.get('cf-ray') || '';
+              const cache = res.headers.get('cf-cache-status') || '';
+              const noStore = (res.headers.get('cache-control') || '').split(',').some(x => x.trim().toLowerCase() === 'no-store');
+              let error = null;
+              if (res.body && res.headers.get('content-type')?.startsWith('application/json')) {
+                const reader = res.body.getReader();
+                const decoder = new TextDecoder();
+                let body = '';
+                try {
+                  for (;;) {
+                    const { value, done } = await reader.read();
+                    if (done) {
+                      const code = JSON.parse(body + decoder.decode())?.error;
+                      if (['not_found', 'forbidden', 'event_media_unavailable'].includes(code)) error = code;
+                      break;
+                    }
+                    if (value.length > 1024 || body.length > 1024) break;
+                    body += decoder.decode(value, { stream: true });
+                  }
+                } catch {} finally { await reader.cancel().catch(() => {}); }
+              } else { await res.body?.cancel().catch(() => {}); }
+              observations.push({ variant, http: res.status, ray: /^[0-9a-f]+-[A-Z]{3}$/i.test(ray) ? ray : null,
+                cache: /^[A-Z_]{3,20}$/.test(cache) ? cache : null, noStore, error });
+            }
+            const pass = observations.every(x => x.ray && x.http === 404 && x.noStore && x.error === 'not_found' &&
+              !['HIT', 'STALE', 'UPDATING', 'REVALIDATED'].includes(x.cache)) &&
+              new Set(observations.map(x => x.ray.slice(-3).toUpperCase())).size === 1;
+            await appendFile(env.GITHUB_STEP_SUMMARY, '    ' + JSON.stringify({ checkedUtc: new Date().toISOString(),
+              runner: hash(hostname()), observations }) + '\n');
+            process.exitCode = pass ? 0 : 1;
+          } catch {
+            console.error('Regional probe blocked. Check the approved environment, inputs, and connectivity.');
+            process.exitCode = 1;
+          }
+          NODE
