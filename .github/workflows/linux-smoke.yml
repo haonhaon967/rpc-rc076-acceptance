@@ -1,0 +1,15 @@
+name: Standard Linux smoke
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Verify runner
+        shell: bash
+        run: |
+          set -eu
+          test "$RUNNER_OS" = Linux
+          printf "%s\n" "Standard GitHub-hosted Linux smoke: PASS" >> "$GITHUB_STEP_SUMMARY"
