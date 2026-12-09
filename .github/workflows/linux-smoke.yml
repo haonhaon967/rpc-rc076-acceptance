@@ -1,6 +1,9 @@
 name: Standard Linux smoke
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/linux-smoke.yml]
 permissions: {}
 jobs:
   smoke:
