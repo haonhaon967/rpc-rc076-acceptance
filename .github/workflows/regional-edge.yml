@@ -25,8 +25,10 @@ jobs:
           import { appendFile } from 'node:fs/promises';
           import { createHash } from 'node:crypto';
           import { hostname } from 'node:os';
+          import { connect } from 'node:http2';
           const hash = value => createHash('sha256').update(value).digest('hex');
           const env = process.env;
+          let connection;
           try {
             const { EDGE_ORIGIN: origin, EDGE_CLIENT_ID: id,
               EDGE_CLIENT_SECRET: secret, EDGE_EXPIRES_UTC: expires } = env;
@@ -42,10 +44,37 @@ jobs:
             if (canonical && hash(fixture) !== 'c97e3adcaa21b2c09615a5abe295f38325b893cdf4185caa1fa48899c15f2c22') throw Error();
             const path = canonical ? '/api/event-media' : '/api/rc076-withdrawn-poster';
             const target = canonical ? path + '?id=' + fixture : path;
-            const send = (suffix, method = 'GET') => fetch(new URL(suffix, origin), { method,
-              redirect: 'manual', signal: AbortSignal.timeout(12000),
-              headers: { 'CF-Access-Client-Id': id, 'CF-Access-Client-Secret': secret }
-            });
+            const send = (suffix, method = 'GET') => {
+              if (!/^\/(?!\/)/.test(suffix)) throw new Error('Invalid probe path');
+              if (!connection) {
+                connection = connect(origin, { settings: { enablePush: false } });
+                connection.on('error', () => {});
+              }
+              return new Promise((resolve, reject) => {
+                const stream = connection.request({ ':path': suffix, ':method': method,
+                  'cf-access-client-id': id, 'cf-access-client-secret': secret }, {signal:AbortSignal.timeout(12000)});
+                let received;
+                let length = 0;
+                const chunks = [];
+                stream.on('response', headers => { received = headers; });
+                stream.on('data', bytes => {
+                  length += bytes.length;
+                  if (length <= 2048) chunks.push(bytes);
+                });
+                stream.on('error', reject);
+                stream.on('end', () => {
+                  if (!received) { reject(new Error('Missing edge response')); return; }
+                  const fields = {};
+                  for (const name of ['location','content-type','cf-ray','cf-cache-status','cache-control']) {
+                    if (typeof received[name] === 'string') fields[name] = received[name];
+                  }
+                  const status = Number(received[':status']);
+                  const body = length <= 2048 && ![204,205,304].includes(status) ? Buffer.concat(chunks) : null;
+                  try { resolve(new Response(body,{status,headers:fields})); } catch (error) { reject(error); }
+                });
+                stream.end();
+              });
+            };
             const denials = [];
             for (const [name, suffix, method] of [
               ['nonfixture-input', path + '?id=00000000-0000-4000-8000-000000000076'],
@@ -103,5 +132,7 @@ jobs:
           } catch {
             console.error('Regional probe blocked. Check the approved environment, inputs, and connectivity.');
             process.exitCode = 1;
+          } finally {
+            connection?.destroy();
           }
           NODE
