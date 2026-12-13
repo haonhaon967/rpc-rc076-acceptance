@@ -1,0 +1,34 @@
+name: Isolated Pages rollback qualification
+on:
+  push:
+    branches: [edge-acceptance]
+    paths: ['qualification/run.txt']
+permissions:
+  contents: read
+concurrency:
+  group: rc076-isolated-pages
+  cancel-in-progress: false
+jobs:
+  qualify:
+    if: github.repository == 'haonhaon967/rpc-rc076-acceptance' && github.ref == 'refs/heads/edge-acceptance'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    environment: rpc-staging
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - working-directory: qualification
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          npm ci --ignore-scripts --no-audit --no-fund
+          node --check probe.mjs
+      - name: Verify restricted hosts and rollback after negative gate
+        working-directory: qualification
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.RC076_ISOLATED_ACCOUNT }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.RC076_ISOLATED_PAGES }}
+          RC076_PIN: ${{ secrets.RC076_ISOLATED_REVISION }}
+          WRANGLER_SEND_METRICS: 'false'
+          WRANGLER_WRITE_LOGS: 'false'
+        run: node probe.mjs
