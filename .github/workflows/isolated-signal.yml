@@ -1,0 +1,30 @@
+name: Isolated release signal
+on:
+  push:
+    branches: [edge-acceptance]
+    paths: [qualification/signal.txt]
+permissions:
+  contents: read
+concurrency:
+  group: isolated-release-signal
+  cancel-in-progress: false
+jobs:
+  signal:
+    if: github.repository == 'haonhaon967/rpc-rc076-acceptance' && github.ref == 'refs/heads/edge-acceptance' && github.ref_protected && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Check one-time request only
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git diff --name-only HEAD^ HEAD)" = qualification/signal.txt
+          test -f qualification/signal.txt && test ! -L qualification/signal.txt
+          test "$(wc -c < qualification/signal.txt)" = 33
+          LC_ALL=C grep -xEq '[a-f0-9]{32}' qualification/signal.txt
+          echo "Signal only. Deployment and rollback require separate private receipts." >> "$GITHUB_STEP_SUMMARY"
